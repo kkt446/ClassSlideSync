@@ -59,9 +59,16 @@ namespace ClassSlideSync.Plugin.Components
         /// <summary>组件库里的说明文字。</summary>
         public const string Description = "显示当前课件讲到第几页（如 12 / 24）。没有课件在放映时自动隐藏。";
 
-        /// <summary>第一行小标题。有课件在放映且算得出剩余时间时换成「剩余约 x 分钟」，否则是「课件续页」。</summary>
+        /// <summary>左侧强调竖条（2026-12-03：整块改成和 CSH「课件续页」小组件同一套造型）。</summary>
+        readonly Border accentBar;
+
+        /// <summary>大页码（强调色）。</summary>
+        readonly TextBlock pageText;
+
+        /// <summary>科目/课件名。</summary>
         readonly TextBlock titleText;
 
+        /// <summary>第二行元信息：共 N 页 · 剩余约 x 分钟 · 状态。</summary>
         readonly TextBlock valueText;
 
         /// <summary>组件内容。隐藏时整块摘掉，避免宿主把子元素挪进自己的面板后 IsVisible 管不住。</summary>
@@ -99,28 +106,82 @@ namespace ClassSlideSync.Plugin.Components
 
         public DeckProgressComponent()
         {
-            // 两行：小标题 + 页码。字号取宿主资源键，用户改主界面字体时跟着变；取不到时退回继承值。
-            titleText = new TextBlock { Text = IdleTitle, Opacity = 0.85 };
+            // 2026-12-03 用户要求：造型对齐 CSH 本体那个「课件续页」小组件 ——
+            //   左：强调竖条 + 大页码；右：科目/课件名 + 「共 N 页 · 剩余约 x 分钟 · 状态」。
+            // 字号仍取宿主资源键（MainWindowSecondaryFontSize / Emphasized），用户改主界面字体时跟着变。
+            accentBar = new Border
+            {
+                Width = 3,
+                CornerRadius = new CornerRadius(2),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            try
+            {
+                accentBar.Bind(Border.BackgroundProperty,
+                    new DynamicResourceExtension("AccentFillColorDefaultBrush"));
+            }
+            catch { accentBar.Background = Avalonia.Media.Brushes.SteelBlue; }
+
+            pageText = new TextBlock
+            {
+                Text = "–",
+                FontWeight = Avalonia.Media.FontWeight.Bold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = Avalonia.Media.TextAlignment.Center,
+                MinWidth = 18,
+                Margin = new Thickness(5, 0, 0, 0),
+            };
+            pageText.Bind(TextBlock.FontSizeProperty, new DynamicResourceExtension("MainWindowEmphasizedFontSize"));
+            try
+            {
+                pageText.Bind(TextBlock.ForegroundProperty,
+                    new DynamicResourceExtension("AccentFillColorDefaultBrush"));
+            }
+            catch { }
+
+            titleText = new TextBlock { Text = IdleTitle, Opacity = 0.85, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis };
             titleText.Bind(TextBlock.FontSizeProperty, new DynamicResourceExtension("MainWindowSecondaryFontSize"));
 
-            valueText = new TextBlock { Text = IdleHint };
-            valueText.Bind(TextBlock.FontSizeProperty, new DynamicResourceExtension("MainWindowEmphasizedFontSize"));
+            valueText = new TextBlock { Text = IdleHint, Opacity = 0.62, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis };
+            valueText.Bind(TextBlock.FontSizeProperty, new DynamicResourceExtension("MainWindowSecondaryFontSize"));
+
+            var text = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                Spacing = 1,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0),
+                Children = { titleText, valueText },
+            };
+
+            var left = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { accentBar, pageText },
+            };
+
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(left, 0);
+            Grid.SetColumn(text, 1);
+            grid.Children.Add(left);
+            grid.Children.Add(text);
 
             body = new StackPanel
             {
                 Orientation = Orientation.Vertical,
                 Spacing = 0,
                 HorizontalAlignment = HorizontalAlignment.Left,
-                Children =
-                {
-                    titleText,
-                    valueText,
-                },
+                Children = { grid },
             };
             Content = body;
 
             // 不隐藏：宿主会给每个组件套自己的容器，藏了只剩一块空白（2026-10-25 用户实测），
-            // 所以常驻显示「课件续页 / 正在检测 ppt」，有课件时再把第二行换成页码。
+            // 所以常驻显示「课件续页 / 等待放映」，有课件时再把页码与元信息换掉。
             IsVisible = true;
         }
 
@@ -224,14 +285,25 @@ namespace ClassSlideSync.Plugin.Components
         public void Apply(SlideProgress? progress)
         {
             LastProgress = progress;
-            titleText.Text = FormatTitle(progress);
             bool live = ShouldShow(progress);
+
+            // 标题：优先课件名（用户一眼能认是哪份），没有就退回「课件续页」。
+            var name = progress?.DeckName ?? "";
+            titleText.Text = name.Length > 0 ? System.IO.Path.GetFileNameWithoutExtension(name) : IdleTitle;
+
             if (live && progress != null)
             {
-                valueText.Text = FormatProgress(progress.Current, progress.SlideCount);
+                pageText.Text = progress.Current > 0 ? progress.Current.ToString() : "–";
+
+                var parts = new System.Collections.Generic.List<string>();
+                if (progress.SlideCount > 0) parts.Add("共 " + progress.SlideCount + " 页");
+                if (progress.RemainingMinutes > 0) parts.Add("剩余约 " + progress.RemainingMinutes + " 分钟");
+                parts.Add("放映中");
+                valueText.Text = string.Join(" · ", parts);
             }
             else
             {
+                pageText.Text = "–";
                 // 没课件时不再留空，也不把「检测」这种实现细节写在屏幕上：
                 // 开着课件但没放映 → 「已打开课件」；什么都没有 → 「等待放映」。
                 valueText.Text = progress != null && progress.DeckOpen ? OpenedHint : IdleHint;
