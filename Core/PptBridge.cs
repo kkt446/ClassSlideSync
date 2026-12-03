@@ -285,6 +285,30 @@ namespace ClassSlideSync.Plugin.Core
                 return new PptBridge(com, fromRot ? moniker : progId, label) { AttachMode = fromRot ? "rot" : "live" };
             }
 
+            // 1.5) 2026-12-03：Office 刚启动、或 32 位 Office 2016 上 ROT 可能还没登记。
+            //      桌面上明明有演示窗口时，再等两拍重试一次（最多 ~800ms，只在失败路径上）。
+            if (SuiteActive())
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    System.Threading.Thread.Sleep(400);
+                    if (TryFindBestInstance(out com, out moniker, out progId, out fromRot))
+                    {
+                        string label = fromRot ? ClassifyLabel(moniker) : ClassifyLabel(progId) + " (GetActiveObject)";
+                        return new PptBridge(com, fromRot ? moniker : progId, label) { AttachMode = fromRot ? "rot" : "live" };
+                    }
+                }
+
+                // 还是找不到：把 ROT 与 GetActiveObject 的完整结果写进 app.log（每个会话只写一次），
+                // 下次用户报「识别不了课件」时能直接看出是 ROT 空、还是 COM 被拒、还是位宽问题。
+                try
+                {
+                    HostCompat.Log("ppt-connect-diag",
+                        "识别不到课件｜桌面有演示窗口但连不上 COM｜诊断：\n" + ConnectDiag());
+                }
+                catch { }
+            }
+
             // 2) Nothing. Deliberately *not* Activator.CreateInstance: that call succeeds by
             //    launching a headless POWERPNT.EXE that the teacher never asked for. It also lies
             //    about reality -- it reports "a presentation suite is here" on a machine where
