@@ -223,6 +223,13 @@ docs/reports/                   本地审计与测试报告（不入库）
 
 
 
+### 1.2.9.2（2026-12-04）
+- **修 net10 包（ClassIsland 2.2 / Avalonia 12）「识别不到课件」**：两个工程都显式打开
+  `<BuiltInComInteropSupport>true</BuiltInComInteropSupport>`，`PptBridge.Connect()` 首次附着前再补一次
+  `AppContext.SetSwitch("System.Runtime.InteropServices.BuiltInComInteropSupport", true)`。
+  .NET 8 起，非 `-windows` TFM 的工程默认可能没启用内置 COM 互操作，RCW 创建失败 →
+  表现正是「设置和组件都能开、课件永远识别不到」。
+
 ### 1.2.9.1（2026-12-03）
 - **「识别不到课件」可诊断了**：桌面明明有演示窗口、却连不上 COM 时，`Connect()` 会再等两拍重试（最多 ~800ms），
   仍旧失败就把 `ROT 遍历 + GetActiveObject` 的完整结果写进 `app.log`（每个会话一条，前缀 `识别不到课件｜`）。

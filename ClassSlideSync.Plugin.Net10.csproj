@@ -5,6 +5,11 @@
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <EnableDynamicLoading>true</EnableDynamicLoading>
+        <!-- 2026-12-04：插件用 ROT + GetActiveObject 附着 PowerPoint/WPS。
+             .NET 8 起，非 Windows TFM 的工程默认不启用内置 COM 互操作，
+             net10 宿主（ClassIsland 2.2）上表现为"能打开设置和组件、但识别不了课件"。
+             这里显式打开，运行时还会再补一次 AppContext 开关（见 PptBridge）。 -->
+        <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
         <ClassIslandPluginSdkVersion>2.1.2</ClassIslandPluginSdkVersion>
         <!-- Avalonia 12 默认把 {Binding} 编成编译绑定；本插件大量绑定没有 x:DataType，
              运行时 DataContext 由宿主注入，继续用反射绑定。 -->

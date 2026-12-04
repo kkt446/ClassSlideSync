@@ -261,12 +261,32 @@ namespace ClassSlideSync.Plugin.Core
         /// </summary>
         public string AttachMode { get; private set; }
 
+        /// <summary>
+        /// 2026-12-04：确保进程内启用「内置 COM 互操作」。
+        ///
+        /// .NET 8 起，<c>netX.0</c>（非 windows TFM）工程的进程默认可能没打开
+        /// <c>System.Runtime.InteropServices.BuiltInComInteropSupport</c>，
+        /// 于是 RCW 创建（<c>UnmanagedType.Interface</c> 封送）直接抛 / 静默失败 ——
+        /// 表现就是 net10 宿主上"设置和组件都能开，但课件永远识别不到"。
+        /// 这个开关只能在第一次创建 RCW 之前设，插件初始化阶段调最稳。
+        /// </summary>
+        static void EnsureComSupport()
+        {
+            try
+            {
+                if (!AppContext.TryGetSwitch("System.Runtime.InteropServices.BuiltInComInteropSupport", out var on) || !on)
+                    AppContext.SetSwitch("System.Runtime.InteropServices.BuiltInComInteropSupport", true);
+            }
+            catch { }
+        }
+
         public static PptBridge Connect()
         {
             // 平台护栏（纵深防御）：非 Windows 上根本没有 COM，Type.GetTypeFromProgID /
             // GetActiveObject 都会抛。正常路径上 Plugin/SessionEngine 的闸门已经拦过了，
             // 这一层保证的是「就算有人绕过闸门直接调 Connect，也只拿到 null、不抛」。
             if (!PlatformGuard.IsWindows) { PlatformGuard.Announce("ppt-bridge:connect"); return null!; }
+            EnsureComSupport();
 
             if (TestOverride != null) return TestOverride;
             // 1) Preferred: walk the ROT and, if that fails, ask GetActiveObject for every ProgID.
