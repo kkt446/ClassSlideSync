@@ -223,6 +223,16 @@ docs/reports/                   本地审计与测试报告（不入库）
 
 
 
+### 1.2.9.3（2026-12-04）
+- **修 issue #2：末页再按一次「下一页」把 EndSlide 记成 SlideCount+1**。PowerPoint 在末页之后会进入
+  黑屏态，`View.CurrentShowPosition` 返回 `SlideCount + 1`（10 页课件给 11）。三处一起夹紧：
+  - `PptBridge.Snapshot()`：`Current > SlideCount` 时夹到 `SlideCount`（日志里会多一段 `clamp=11->10`）；
+  - `SessionEngine.Advance()`：`highest` / `lastSlide` / 每页停留 tracker 都用夹过的值；
+  - `SessionEngine.EndSession()`：`EndSlide` 再按 `SlideCount` 兜一次。
+- **存量脏数据自动修正**：`Ledger.Load()` 后跑 `SanitizeSlides()`，把历史记录里
+  `EndSlide > SlideCount` 的条目夹回去，并写一行 `ledger sanitized: N record(s) ...`。
+  页数未知（`SlideCount <= 0`）的记录不动。
+
 ### 1.2.9.2（2026-12-04）
 - **修 net10 包（ClassIsland 2.2 / Avalonia 12）「识别不到课件」**：两个工程都显式打开
   `<BuiltInComInteropSupport>true</BuiltInComInteropSupport>`，`PptBridge.Connect()` 首次附着前再补一次

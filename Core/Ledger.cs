@@ -125,6 +125,11 @@ namespace ClassSlideSync.Plugin.Core
                 var loaded = JsonSerializer.Deserialize<Ledger>(json);
                 if (loaded != null && loaded.ByFile != null) l.ByFile = loaded.ByFile;
                 else if (json.Trim().Length > 0) throw new JsonException("deserialized to null");
+
+                // 2026-12-04 issue #2：修掉存量脏数据 —— 末页再按一次「下一页」时，
+                // 老版本会把 EndSlide 记成 SlideCount + 1（10 页课件写 11）。读到就夹回去，
+                // 让「上次停在第 11 页」这种文案和 PagePace 的平均停留恢复正常。
+                l.SanitizeSlides();
             }
             catch (Exception ex)
             {
@@ -132,6 +137,43 @@ namespace ClassSlideSync.Plugin.Core
                 l.QuarantineCorrupt();
             }
             return l;
+        }
+
+        /// <summary>
+        /// 把「翻到过的页码」夹进 [1, SlideCount]。
+        ///
+        /// 只会修正明确越界的数据（SlideCount &gt; 0 且 EndSlide &gt; SlideCount），
+        /// 页数未知（SlideCount &lt;= 0）的记录原样保留 —— 那时候 EndSlide 是唯一线索，
+        /// 猜着改反而会抹掉真实进度。返回修了几条，调用方可以据此决定要不要落盘。
+        /// </summary>
+        public int SanitizeSlides()
+        {
+            int fixedCount = 0;
+            try
+            {
+                foreach (var kv in ByFile)
+                {
+                    var recs = kv.Value;
+                    if (recs == null) continue;
+                    foreach (var r in recs)
+                    {
+                        if (r == null) continue;
+                        if (r.SlideCount <= 0) continue;
+
+                        if (r.EndSlide > r.SlideCount) { r.EndSlide = r.SlideCount; fixedCount++; }
+                        if (r.StartSlide > r.SlideCount) r.StartSlide = r.SlideCount;
+                        if (r.StartSlide < 1) r.StartSlide = 1;
+                        if (r.EndSlide < 1) r.EndSlide = 1;
+                    }
+                }
+                if (fixedCount > 0)
+                    Log("ledger sanitized: " + fixedCount + " record(s) had EndSlide > SlideCount, clamped");
+            }
+            catch (Exception ex)
+            {
+                Log("ledger sanitize failed: " + ex.GetType().Name + " " + ex.Message);
+            }
+            return fixedCount;
         }
 
         /// <summary>

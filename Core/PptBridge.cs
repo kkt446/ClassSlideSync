@@ -1161,6 +1161,17 @@ namespace ClassSlideSync.Plugin.Core
                     how = "View.State (unresolved)";
                 }
                 s.Current = AsInt(pos) ?? 0;
+
+                // 2026-12-04 issue #2：末页再按「下一页」时，PowerPoint 的 CurrentShowPosition
+                // 会返回 SlideCount + 1（10 页课件给 11，PPT 自己的"末页后黑屏态"）。
+                // 这里统一夹住，下游（台账 EndSlide、dwell、PagePace、卡片文案）就都干净了。
+                if (s.SlideCount > 0 && s.Current > s.SlideCount)
+                {
+                    sb.Append("clamp=").Append(s.Current).Append("->").Append(s.SlideCount).Append("; ");
+                    s.Current = s.SlideCount;
+                }
+                if (s.Current < 0) s.Current = 0;
+
                 sb.Append("view=").Append(string.IsNullOrEmpty(route) ? "?" : route).Append("; via ").Append(how);
                 s.Diag = sb.ToString();
                 return s;

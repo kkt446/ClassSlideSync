@@ -965,17 +965,21 @@ namespace ClassSlideSync.Plugin.Core
                 return;
             }
 
-            if (snap.Current > highest) highest = snap.Current;
+            // 2026-12-04 issue #2 纵深防御：PptBridge 已经把 Current 夹到 SlideCount，
+            // 这里再兜一层，防止别的 Snapshot 来源（测试替身、未来新路由）把脏值带进来。
+            int cur = snap.Current;
+            if (snap.SlideCount > 0 && cur > snap.SlideCount) cur = snap.SlideCount;
+            if (cur > highest) highest = cur;
             // 记“翻到过的最远页”，不是“关掉时停在哪一页”：老师上完课常把课件翻回第 1 页再关，
             // 那一页不是下次要接着讲的地方。EndSlide 的语义就是这份课件讲到哪儿了。
-            if (snap.Current > 0) { lastSlide = snap.Current; current.EndSlide = highest; }
+            if (cur > 0) { lastSlide = cur; current.EndSlide = highest; }
 
             // 2026-10-25 功能1/2：同一拍里取一次时钟，页面停留和会话时长用同一个 now，
             // 免得两份数据差出几毫秒（测试里更难对齐）。
             var now = DateTime.Now;
             // 功能1：页面真的换了才结算上一页。同一页的重复快照（每 250ms 一次）不算翻页、
             // 也不重置计时 —— 否则老师停在一页上看十分钟会被记成 4 秒一次 × 150 次。
-            if (tracker != null && snap.Current > 0) tracker.Enter(snap.Current, now);
+            if (tracker != null && cur > 0) tracker.Enter(cur, now);
             // 功能2：每翻一页刷新一次实测速度，卡片上的「约 M 分钟」下一拍就跟着变。
             UpdateSessionSample(now);
 
@@ -1002,6 +1006,10 @@ namespace ClassSlideSync.Plugin.Core
             if (endSlide <= 0) endSlide = current.StartSlide;   // 都拿不到时至少别写成 0（用户第 6 条）
             // EndSlide 一律取“翻到过的最远页”：关课件前翻回第 1 页不该把这堂课讲到哪儿抹掉。
             int end = Math.Max(highest, endSlide);
+            // 2026-12-04 issue #2：末页再按一次「下一页」时 PPT 会返回 SlideCount+1，
+            // 落到台账就是 11/10。这里有页数就按页数夹住。
+            int limit = current.SlideCount > 0 ? current.SlideCount : slideCount;
+            if (limit > 0 && end > limit) end = limit;
             current.EndSlide = end > 0 ? end : 1;
             current.EndedAt = now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
             current.Seconds = (int)(now - startAt).TotalSeconds;
