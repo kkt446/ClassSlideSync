@@ -139,7 +139,12 @@ public class Plugin : PluginBase
             // 所以启动后自己反射一遍 IAutomationService 的注册表，把和本插件有关的条目写进 app.log。
             // 只读、不抛：拿不到就跳过，绝不影响插件启动。
             LogAutomationRegistrations(Service);
-            try { Service.Start(); }
+            // 2026-12-11：总开关关掉就整块不启动（不轮询 COM、不建卡片、不开本机接口）。
+            try
+            {
+                if (Settings.Enabled) { Service.Start(); }
+                else { Service?.Ledger?.Log("总开关=关｜跳过启动（设置里可重新开启）"); }
+            }
             catch (Exception ex) { Service?.Ledger?.Log("启动失败: " + ex); }
 
             // 2026-11-15：宿主被「以管理员身份运行」时，Windows 禁止它读普通权限 Office 的 COM，

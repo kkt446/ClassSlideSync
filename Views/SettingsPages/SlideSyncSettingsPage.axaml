@@ -36,6 +36,18 @@
 
             <ciControls:IconText Glyph="&#xEF27;" Text="基本" Margin="0 0 0 4" />
 
+            <!-- 2026-12-11（用户报「课件续页没法关闭」）：总开关放最上面。
+                 关掉后整块停用：不轮询 PowerPoint/WPS、不显示悬浮卡片、
+                 不开 127.0.0.1 本机接口、不写台账。改完立即生效，不必重启 ClassIsland。 -->
+            <ui:SettingsCard Glyph="&#xE7E8;"
+                                       Header="启用课件续页"
+                                       Description="关掉后完全不工作。改完立即生效，不需要重启 ClassIsland。">
+                <ui:SettingsCard.Footer>
+                    <ToggleSwitch IsChecked="{Binding Settings.Enabled, Mode=TwoWay}"
+                                  VerticalAlignment="Center" />
+                </ui:SettingsCard.Footer>
+            </ui:SettingsCard>
+
             <!-- 2026-10-24 用户要求「插件设置新增打开主设置」：把控制面板的入口也放到设置页，
                  老师不必先让卡片露出来再点齿轮。 -->
             <ui:SettingsCard Glyph="&#xE8A7;"

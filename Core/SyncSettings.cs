@@ -19,7 +19,15 @@ namespace ClassSlideSync.Plugin.Core
         bool autoHide = true;
         int autoHideSeconds = 15;
         int minSessionSeconds = 10;
-        bool recordLedger = true;
+        /// <summary>
+    /// 插件总开关（2026-12-11）。false = 完全不干活：不轮询 COM、不建卡片窗口、
+    /// 不开本机 API、不写台账。用户报「课件续页没法关闭」就是指没有这个开关。
+    ///
+    /// ⚠️ 默认 true —— 老用户升级上来不会因为读不到就突然失去功能。
+    /// </summary>
+    bool enabled = true;
+
+    bool recordLedger = true;
         bool confirmBeforeJump = false;
         bool jumpResetsAnimation = false;
 
@@ -184,7 +192,16 @@ namespace ClassSlideSync.Plugin.Core
             set { Set(ref classEndNotification, value); }
         }
 
-        /// <summary>上课前两分钟是否亮「预备态」卡片（功能7）。关掉之后只在真正放映时出现。</summary>
+        /// <summary>
+    /// 插件总开关（2026-12-11）。关掉后整块停用：不轮询 PowerPoint/WPS、不显示悬浮卡片、
+    /// 不开 127.0.0.1 本机接口、不写台账。改完立即生效，不必重启 ClassIsland。
+    /// </summary>
+    public bool Enabled
+    {
+        get { return enabled; }
+        set { Set(ref enabled, value); }
+    }
+    /// <summary>上课前两分钟是否亮「预备态」卡片（功能7）。关掉之后只在真正放映时出现。</summary>
         public bool ReadyCardEnabled
         {
             get { return readyCardEnabled; }
