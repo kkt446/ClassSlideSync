@@ -17,10 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 安装 .NET 8 SDK
+      - name: 安装 .NET 8 / 10 SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: |
+            8.0.x
+            10.0.x
 
       - name: 编译并打包 .cipx
         shell: pwsh
@@ -32,6 +34,7 @@ jobs:
           name: ClassSlideSync.Plugin.cipx
           path: |
             cipx/ClassSlideSync.Plugin.cipx
+            cipx/ClassSlideSync.Plugin.net10.cipx
             cipx/checksums.md
           if-no-files-found: error
 
@@ -49,13 +52,14 @@ jobs:
             # 这个 Release 已经存在：覆盖附件之外，还**必须**把说明里的 MD5 一起更新。
             # 市场会拿说明里的哈希去校验下载到的附件，说明不更新就会校验失败。
             # 只换掉 MD5 那一行，作者手写的正文保留。
-            gh release upload $tag "cipx/ClassSlideSync.Plugin.cipx" "cipx/checksums.md" --clobber
+            gh release upload $tag "cipx/ClassSlideSync.Plugin.cipx" "cipx/ClassSlideSync.Plugin.net10.cipx" "cipx/checksums.md" --clobber
             $old = gh release view $tag --json body --jq .body
             $keep = (($old -split "`n" | Where-Object { $_ -notmatch 'CLASSISLAND_PKG_MD5' }) -join "`n").TrimEnd()
             gh release edit $tag --notes "$keep`n`n$md5"
           } else {
             gh release create $tag `
               "cipx/ClassSlideSync.Plugin.cipx" `
+              "cipx/ClassSlideSync.Plugin.net10.cipx" `
               "cipx/checksums.md" `
               --title "课件续页 $tag" `
               --notes "ClassIsland 插件包（导入方式：ClassIsland → 插件 → 导入插件包）。`n`n$md5"

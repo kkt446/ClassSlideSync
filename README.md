@@ -223,6 +223,14 @@ docs/reports/                   本地审计与测试报告（不入库）
 
 
 
+### 1.2.9.4（2026-12-19）
+
+- **WPS 演示（Windows）兼容修正（issue #4）**：
+  - `SlideShowSettings.Run()` 成功但返回空对象时，`StartShow` / `JumpToSlide` 不再当成失败：改为轮询 `SlideShowWindows.Count` 等放映窗口出现（最多 9 秒、200ms 一拍），只有抛异常才算失败；窗口出现后留住 `SlideShowWindow` 引用（`keepAliveShow`）。
+  - `GotoSlide` 的两参数调用被拒时依次退：先按设定（`0` 保留目标页动画 / `-1` 重播），失败试另一个取值，再失败退到单参数 `GotoSlide(index)`。
+  - `Snapshot` 的诊断行带上 `progId=`（WPS 的 `Application.Name` 会谎报成 Microsoft PowerPoint，不能拿它认身份）；`TryCall` 的报错文本带上 HRESULT（如 `(0x80004005)`），日志能分清「成员不存在」和「调用被拒」。
+  - 说明：三条放映视图路线与三条页码通道在更早版本已具备（`SlideShowWindows.Item(1).View` → `…Presentation.SlideShowWindow.View` → `ActivePresentation.SlideShowWindow.View`；`View.CurrentShowPosition` → `View.Slide.SlideIndex` → `Presentation.SlideShowWindow.View.CurrentShowPosition`）。
+
 ### 1.2.9.3（2026-12-04）
 - **修 issue #2：末页再按一次「下一页」把 EndSlide 记成 SlideCount+1**。PowerPoint 在末页之后会进入
   黑屏态，`View.CurrentShowPosition` 返回 `SlideCount + 1`（10 页课件给 11）。三处一起夹紧：

@@ -1053,7 +1053,10 @@ namespace ClassSlideSync.Plugin.Core
             catch (Exception ex)
             {
                 var inner = ex.InnerException ?? ex;
-                LastError = name + ": " + inner.GetType().Name + " " + inner.Message;
+                // 2026-12-19 issue #4：异常文本里带上 HRESULT。WPS 上同一调用在不同版本
+                // 报的错不一样（0x80004005 等），光看异常消息分不清是「成员不存在」还是「调用被拒」。
+                LastError = name + ": " + inner.GetType().Name + " " + inner.Message
+                            + " (0x" + inner.HResult.ToString("X8") + ")";
                 return null;
             }
         }
@@ -1105,6 +1108,9 @@ namespace ClassSlideSync.Plugin.Core
             try
             {
                 var sb = new StringBuilder();
+                // 2026-12-19 issue #4：WPS 的 Application.Name 会谎报成 Microsoft PowerPoint，
+                // ProgID 才是身份依据——快照日志里一并带上。
+                sb.Append("progId=").Append(string.IsNullOrEmpty(ProgId) ? "?" : ProgId).Append("; ");
                 var windows = P(Com, "SlideShowWindows");
                 int n = AsInt(P(windows, "Count")) ?? 0;
                 sb.Append("SlideShowWindows=").Append(n).Append("; ");
@@ -1198,8 +1204,20 @@ namespace ClassSlideSync.Plugin.Core
                 LastViewRoute = route;
                 // GotoSlide(Index, ResetSlide): ResetSlide=false resumes the target slide's
                 // animation instead of restarting it. msoFalse == 0, msoTrue == -1.
+                // 2026-12-19 issue #4：某些 WPS 版本不接受第二个参数（或只认其中一个取值），
+                // 先按调用方要的取值试，失败再试另一个取值，最后退到单参数 GotoSlide(index)。
                 var r = TryCall(view, "GotoSlide", index, resetAnimation ? -1 : 0);
-                if (r == null && LastError != null) return LastError;
+                if (r == null && LastError != null)
+                {
+                    LastError = null;
+                    r = TryCall(view, "GotoSlide", index, resetAnimation ? 0 : -1);
+                    if (r == null && LastError != null)
+                    {
+                        LastError = null;
+                        r = TryCall(view, "GotoSlide", index);
+                        if (r == null && LastError != null) return LastError;
+                    }
+                }
                 return "";
             }
             catch (Exception ex)
@@ -1252,9 +1270,17 @@ namespace ClassSlideSync.Plugin.Core
                 var settings = P(pres, "SlideShowSettings");
                 if (settings == null) return "拿不到 SlideShowSettings";
                 var w = TryCall(settings, "Run");
-                if (w == null) return LastError ?? "Run 失败";
-                keepAliveShow = w;
-                return null;
+                // 2026-12-19 issue #4：WPS 演示上 Run() 会「成功但返回空对象」，约 100ms 后
+                // SlideShowWindows 才有窗口。返回空且没有异常（LastError 为空）不算失败，
+                // 轮询等放映窗口出现；只有抛异常（LastError 非空）才算失败。
+                if (w == null && LastError != null) return LastError;
+                if (w != null) { keepAliveShow = w; return null; }
+                if (WaitFor(() => (AsInt(P(P(Com, "SlideShowWindows"), "Count")) ?? 0) > 0, 9000, 200))
+                {
+                    RememberShowWindow();
+                    return null;
+                }
+                return LastError ?? "Run 失败";
             }
             catch (Exception ex) { return ex.GetType().Name + " " + ex.Message; }
         }
@@ -1285,6 +1311,22 @@ namespace ClassSlideSync.Plugin.Core
                     try { RaiseShowWindow(); } catch { }
                     finally { try { t.Dispose(); } catch { } }
                 }, null, 800, System.Threading.Timeout.Infinite);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 2026-12-19 issue #4：WPS 上 Run() 返回空对象时拿不到那个引用，就等放映窗口出现后
+        /// 自己拎住第一个 SlideShowWindow 当 keepAliveShow —— 留住引用，别让自动化在最后一个
+        /// 引用被回收时把放映关掉（同 OpenDeck 的 keepAlive）。
+        /// </summary>
+        void RememberShowWindow()
+        {
+            if (keepAliveShow != null) return;
+            try
+            {
+                var w = P(Com, "SlideShowWindows");
+                if (w != null && (AsInt(P(w, "Count")) ?? 0) > 0) keepAliveShow = PIndex(w, "Item", 1) ?? w;
             }
             catch { }
         }
@@ -1407,8 +1449,14 @@ namespace ClassSlideSync.Plugin.Core
             {
                 // 已经在放映就别再 Run() 一次：PowerPoint 会直接报错，反而把状态行弄成失败。
                 var w0 = P(Com, "SlideShowWindows");
-                if ((AsInt(P(w0, "Count")) ?? 0) <= 0 && TryCall(settings, "Run") == null)
-                    return LastError ?? "Run 失败";
+                if ((AsInt(P(w0, "Count")) ?? 0) <= 0)
+                {
+                    // 2026-12-19 issue #4：WPS 的 Run() 正常返回但对象是空、LastError 也为空，
+                    // 不能当失败——继续往下轮询放映窗口出现（约 100ms）。
+                    var rw = TryCall(settings, "Run");
+                    if (rw == null && LastError != null) return LastError;
+                    if (rw != null) keepAliveShow = rw;
+                }
                 // A show window takes a few seconds to appear on a freshly launched PowerPoint
                 // (13:24 实测：Run() 之后 2 秒内什么都没有，窗口十秒后才稳定)。
                 if (WaitFor(() =>
@@ -1417,7 +1465,7 @@ namespace ClassSlideSync.Plugin.Core
                         if ((AsInt(P(w, "Count")) ?? 0) <= 0) return false;
                         last = GotoSlide(index, resetAnimation);
                         return last.Length == 0;
-                    }, 9000, 200)) { RaiseShowWindowSoon(); return ""; }
+                    }, 9000, 200)) { RaiseShowWindowSoon(); RememberShowWindow(); return ""; }
                 if (!last.StartsWith("拿不到") && !last.StartsWith("放映没有")) return last;
             }
             return last;
