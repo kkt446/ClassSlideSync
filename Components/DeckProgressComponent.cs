@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -278,6 +278,44 @@ namespace ClassSlideSync.Plugin.Components
             return IdleTitle;
         }
 
+        /// <summary>放映态的大页码：0（没读到）= 「–」。</summary>
+        public static string FormatLivePage(SlideProgress? progress)
+        {
+            if (progress == null) return "–";
+            return progress.Current > 0 ? progress.Current.ToString() : "–";
+        }
+
+        /// <summary>编辑视图的大页码：有续讲页就显示那一页，没有就「–」。</summary>
+        public static string FormatIdlePage(SlideProgress? progress)
+        {
+            if (progress == null) return "–";
+            return progress.Previous > 0 ? progress.Previous.ToString() : "–";
+        }
+
+        /// <summary>放映态的副标题：「共 N 页 · 剩余约 N 分钟 · 放映中」。</summary>
+        public static string FormatLiveLine(SlideProgress? progress)
+        {
+            if (progress == null) return IdleHint;
+            var parts = new System.Collections.Generic.List<string>();
+            if (progress.SlideCount > 0) parts.Add("共 " + progress.SlideCount + " 页");
+            if (progress.RemainingMinutes > 0) parts.Add("剩余约 " + progress.RemainingMinutes + " 分钟");
+            parts.Add("放映中");
+            return string.Join(" · ", parts);
+        }
+
+        /// <summary>编辑态的副标题：「共 N 页 · 上次停在第 N 页」；没有台账时退回「已打开课件」。</summary>
+        public static string FormatOpenLine(SlideProgress? progress)
+        {
+            if (progress == null) return IdleHint;
+            var parts = new System.Collections.Generic.List<string>();
+            if (progress.SlideCount > 0) parts.Add("共 " + progress.SlideCount + " 页");
+            if (progress.Previous > 0)
+                parts.Add(progress.Finished ? "上次已讲到最后一页" : "上次停在第 " + progress.Previous + " 页");
+            else
+                parts.Add(OpenedHint);
+            return string.Join(" · ", parts);
+        }
+
         /// <summary>
         /// 把一份快照刷到界面上。public 是为了自测直接喂快照（不需要真开 PowerPoint，也不需要跑事件循环）。
         /// 只碰控件、不碰服务，所以可以在没有服务的状态下单独测。
@@ -291,22 +329,23 @@ namespace ClassSlideSync.Plugin.Components
             var name = progress?.DeckName ?? "";
             titleText.Text = name.Length > 0 ? System.IO.Path.GetFileNameWithoutExtension(name) : IdleTitle;
 
-            if (live && progress != null)
+            if (live)
             {
-                pageText.Text = progress.Current > 0 ? progress.Current.ToString() : "–";
-
-                var parts = new System.Collections.Generic.List<string>();
-                if (progress.SlideCount > 0) parts.Add("共 " + progress.SlideCount + " 页");
-                if (progress.RemainingMinutes > 0) parts.Add("剩余约 " + progress.RemainingMinutes + " 分钟");
-                parts.Add("放映中");
-                valueText.Text = string.Join(" · ", parts);
+                pageText.Text = FormatLivePage(progress);
+                valueText.Text = FormatLiveLine(progress);
+            }
+            else if (progress != null && progress.DeckOpen)
+            {
+                // 2026-12-22 用户报：关掉一份 PPT 再打开另一份时，组件只剩一句「已打开课件」，
+                // 看不到页码。编辑视图里就把「上次停在第 N 页」那个 N 当大页码显示，页数照常给；
+                // 没有台账时页码位仍留「–」，副标题写「已打开课件」。
+                pageText.Text = FormatIdlePage(progress);
+                valueText.Text = FormatOpenLine(progress);
             }
             else
             {
                 pageText.Text = "–";
-                // 没课件时不再留空，也不把「检测」这种实现细节写在屏幕上：
-                // 开着课件但没放映 → 「已打开课件」；什么都没有 → 「等待放映」。
-                valueText.Text = progress != null && progress.DeckOpen ? OpenedHint : IdleHint;
+                valueText.Text = IdleHint;
             }
 
             IsVisible = true;   // 常驻：宿主容器的空白比这行字更难看

@@ -1,4 +1,4 @@
-﻿# 课件续页
+# 课件续页
 
 **记住每份课件讲到第几页。下次打开同一份课件，点一下就从那一页接着讲。**
 
@@ -222,6 +222,12 @@ docs/reports/                   本地审计与测试报告（不入库）
 - **修掉「控制面板打不开」**：面板不再要求正在上课，什么时候都能打开。
 
 
+
+### 1.2.9.5（2026-12-22）
+- **修「关掉一份 PPT 再打开另一份」后状态串台**：
+  - 悬浮卡片不再显示上一份课件的进度：放映结束 / 课件关掉后，只要快照里没有放映也没有打开的课件，引擎会把当前课件路径与页数一起清掉（`ClearDeckState()`）；换到新课件后也不会再拿刚结束的那份旧记录去顶 `Previous`（`PickRecord` 的旧记录回退加了 `!deckOpen` 条件）。
+  - 主界面组件「课件进度」在编辑视图（已打开课件但还没放映）也会显示大页码：有台账时显示「上次停在第 N 页」的 N，没有台账时仍留「–」并写「已打开课件」；放映中照旧显示当前页。
+- **重构**（行为不变）：`SessionEngine.Step()` 拆成 `HandlePendingJump` / `EnsureBridge` / `VerifyBridge` / `ReattachIfBetter` / `ShouldPollSnapshot` / `TryReadSnapshot` / `HandleSnapshot` 几个小方法；`DeckProgressComponent` 里页码和副标题的文案抽成 `FormatLivePage` / `FormatIdlePage` / `FormatLiveLine` / `FormatOpenLine` 四个纯函数。
 
 ### 1.2.9.4（2026-12-19）
 

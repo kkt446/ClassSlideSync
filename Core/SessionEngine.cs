@@ -429,157 +429,177 @@ namespace ClassSlideSync.Plugin.Core
             // 桌面窗口。非 Windows 上整个跳过 —— 桥永远不会被创建，PptBridge 一次都不会被调用。
             // 正常路径上 Start() 已经拦住了线程，这里是双保险（就算有人直接调 Step 也不炸）。
             if (!PlatformGuard.IsWindows) { PlatformGuard.Announce("session-engine:step", ledger.Log); return; }
-            // 跳页请求必须最先处理。2026-10-13 实测的坑：老师点“从第 N 页开始放映”时 PowerPoint
-            // 往往根本没开，而下面 bridge == null 的分支会直接 return，请求就永远轮不到执行——
-            // 卡片停在“正在跳转…”，什么也不发生。DoJump 里会按需把 PowerPoint 拉起来。
-            if (Interlocked.Exchange(ref jumpPending, 0) != 0)
-            {
-                try { DoJump(); }
-                catch (Exception ex) { SetStatus("跳页出错：" + ex.Message); }
-            }
 
-            // 2026-10-17 用户实测：关掉课件再重新打开时，插件要"好几十秒"才响应 —— WPS 打开文件
-            // 的那几十秒里，对象模型会接受调用但不回话，任何一次 COM 调用都会把这条引擎线程钉死
-            // （连心跳都刷不了，只能等看门狗 30 秒后重启引擎）。三点兜住：
-            //   1) 刚发生过慢调用（>4000ms）就熔断 6 秒，期间一次 COM 都不发；
-            //   2) 窗口出现/消失是便宜的窗口检查、不碰 COM，仍然放行去取数；
-            //   3) 服务端每 2 秒用 PushCheapState() 兜一次，卡片不跟着僵住。
+            // 跳页请求必须最先处理。老师点“从第 N 页开始放映”时 PowerPoint 往往根本没开，
+            // 而下面 bridge == null 的分支会直接 return，请求就永远轮不到执行。
+            HandlePendingJump();
+
+            // 刚发生过慢调用（>4000ms）就熔断 6 秒，期间一次 COM 都不发。
             bool comBlocked = (DateTime.UtcNow - lastSlowCom).TotalSeconds < 6;
 
-            if (bridge == null)
-            {
-                // 希沃白板没有 COM 入口，只能走它自带的 MCP HTTP 服务。先在这里试一次：
-                // 没装/没开时 GetState 会很快返回 false（探测结果有 30 秒 TTL，不会每 250ms 打网络）。
-                if (comBlocked)
-                {
-                    if (TrySeewo()) return;
-                    Push(showing, lastSlide, slideCount);
-                    return;
-                }
+            if (bridge == null && !EnsureBridge(comBlocked)) return;
 
-                // 1.2 秒试一次：WPS 的 COM 实例要等窗口起来几秒后才登记进 ROT，重试慢的话
-                // 老师刚打开课件那几秒卡片只会显示"正在识别课件…"（2026-10-15 实测大约 4 秒）。
-                if ((DateTime.UtcNow - lastAttachTry).TotalSeconds >= 1.2)
-                {
-                    lastAttachTry = DateTime.UtcNow;
-                    PptBridge b = null;
-                    var swAttach = System.Diagnostics.Stopwatch.StartNew();
-                    try { b = PptBridge.Connect(); }
-                    catch (Exception ex) { if (Diag) ledger.Log("attach threw: " + ex.GetType().Name + " " + ex.Message); }
-                    swAttach.Stop();
-                    NoteComCost("Connect", swAttach.ElapsedMilliseconds);
-                    if (b != null)
-                    {
-                        bridge = b;
-                        blockedNotice = "";
-                        ledger.Log("attached to " + b.Label + " via " + b.ProgId + " [mode=" + b.AttachMode + "]");
-                    }
-                    else if (Diag)
-                    {
-                        ledger.Log("attach: nothing answered, and COM could not start a suite");
-                        ledger.Log("ROT dump:" + Environment.NewLine + PptBridge.DumpRot());
-                    }
-                }
-                if (bridge == null)
-                {
-                    // WPS / PowerPoint 都没接上：希沃在放映就交给希沃（台账键是「希沃:课件名」）。
-                    if (TrySeewo()) return;
-                    if (showing) EndSession(0);
-                    // 2026-10-17：没有 COM 也先把卡片点亮（窗口标题里的文档名足够翻出"上次讲到第几页"）。
-                    ApplyTitleFallback();
-                    // issue #1 残留 + 用户第 4 条：接不上又开着演示窗口时，看看是不是权限分裂，
-                    // 是的话给老师一句原因 + 一个仍可点的按钮，而不是灰死在「正在识别课件…」。
-                    blockedNotice = PptBridge.IntegrityNotice();
-                    Push(false, 0, 0);
-                    return;
-                }
-            }
-
-            // While idle, re-locate the suite every few seconds. A teacher's PC restarts PowerPoint,
-            // or the teacher closes and reopens it, and the cached COM pointer then points at a dead
-            // server: every call on it fails, the snapshot reads as "nobody is presenting", and the
-            // plugin looks like it is ignoring the lesson. Re-connecting finds the new instance by
-            // itself. Only done while idle -- an in-progress show proves its own pointer is alive.
-            //
-            // 2026-10-15 的护栏：只有在"找到一个更值得用的实例"时才换。老师双击文件打开课件时
-            // WPS 会开一个**新**实例，而这台机器上往往还挂着别的演示实例（空壳、或者 WPS 一启动
-            // 自带的那张没存过的"演示文稿1"）。原来每 5 秒盲换一次，可能把手里真握着课件的实例
-            // 换掉，也可能一直挂在空白稿上 —— 老师看到的就是"打开 PPT 了，屏幕上什么都没有"。
+            // 空闲时每 5 秒核对手里的实例：只在找到一个更值得用的实例时才换。
             if (!showing && !comBlocked && (DateTime.UtcNow - lastVerify).TotalSeconds >= 5)
             {
                 lastVerify = DateTime.UtcNow;
-                try
-                {
-                    var swVerify = System.Diagnostics.Stopwatch.StartNew();
-                    int mine = bridge.DeckScore;   // 3=有真课件 2=只有没存过的空白稿 1=什么都没有 0=死的
-                    swVerify.Stop();
-                    NoteComCost("DeckScore", swVerify.ElapsedMilliseconds);
-                    if (mine == 0)
-                    {
-                        // 2026-11-15：WPS 结束放映后自动化服务退出登记，指针变成死壳。留在手里
-                        // 只会让下一次点「接着讲」走进 OpenDeck 的“拿不到 Presentations 集合”。
-                        // 直接丢掉：Step 的空桥分支每 1.2 秒重连；实在没有自动化时卡片走标题兜底，
-                        // 老师点跳页则由 DoJump 里的 Launch 兜底。
-                        ledger.Log("bridge is dead (score=0) -- dropped, will reattach");
-                        DropBridge();
-                        ApplyTitleFallback();
-                        Push(false, 0, 0);
-                        return;
-                    }
-                    if (mine < 3)
-                    {
-                        var swFresh = System.Diagnostics.Stopwatch.StartNew();
-                        var fresh = PptBridge.Connect();
-                        int theirs = fresh == null ? 0 : fresh.DeckScore;
-                        swFresh.Stop();
-                        NoteComCost("Connect+DeckScore", swFresh.ElapsedMilliseconds);
-                        if (fresh != null && theirs > mine)
-                        {
-                            // 换掉旧 bridge 之前先收掉它，否则空闲重连每成功一次就漏一组
-                            // COM 应用对象（Com/keepAlive/keepAliveShow）—— 与"WPS 关不掉"
-                            // 是同一病灶：应用级 RCW 不释放，演示软件就退不出去。
-                            var old = bridge;
-                            bridge = fresh;
-                            try { old?.Dispose(); } catch { }
-                            ledger.Log("reattached: " + fresh.Label + " via " + fresh.ProgId + " [mode=" + fresh.AttachMode + "] (score " + mine + "→" + theirs + ")");
-                        }
-                        else
-                        {
-                            // fresh 不比现在好：它同样是 CreateInstance/GetActiveObject 出来的 RCW，
-                            // 不 Dispose 一样会拖住演示软件进程。
-                            if (fresh != null) { try { fresh.Dispose(); } catch { } }
-                            if (Diag)
-                            {
-                                ledger.Log("verified: " + bridge.Label + " score=" + mine
-                                    + (fresh == null ? "（没找到别的实例）" : "（找到的 " + fresh.Label + " score=" + theirs + "，不比现在好）"));
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex) { if (Diag) ledger.Log("verify failed: " + ex.GetType().Name + " " + ex.Message); }
+                if (VerifyBridge()) return;
             }
 
-            // 2026-10-17：省 COM 但不牺牲反应速度。便宜的窗口检查每 250ms 做一次（外加系统调度器
-            // 每 2 秒喂进来的 SuiteRunning）；真正的 COM 取数按状态限速：放映中 350ms（页码跟手）、
-            // 演示软件开着 700ms、什么都没开 2000ms。窗口"刚出现/刚消失"时立刻放行，不等限速。
-            bool onScreen;
-            try { onScreen = PptBridge.SuiteOnScreen(); } catch { onScreen = false; }
-            int snapInterval = showing ? 350 : ((SuiteRunning || onScreen) ? 700 : 2000);
-            bool windowChanged = onScreen != lastOnScreen;
-            lastOnScreen = onScreen;
-            if (!windowChanged && (DateTime.UtcNow - lastSnapAt).TotalMilliseconds < snapInterval) return;
-            lastSnapAt = DateTime.UtcNow;
+            if (!ShouldPollSnapshot()) return;
 
-            // 熔断期间一次 COM 都不发：只把内存里的状态推给卡片，别让老师对着一个僵住的屏幕。
+            // 熔断期间一次 COM 都不发：只把内存里的状态推给卡片，别让老师对着僵住的屏幕。
             if (comBlocked)
             {
-                // 但希沃走的是 HTTP，不受 COM 熔断影响；它还在放映就继续由它给状态。
                 if (TrySeewo()) return;
                 Push(showing, lastSlide, slideCount);
                 return;
             }
 
-            PptSnapshot snap;
+            if (!TryReadSnapshot(out var snap)) return;
+            HandleSnapshot(snap);
+        }
+
+        void HandlePendingJump()
+        {
+            if (Interlocked.Exchange(ref jumpPending, 0) == 0) return;
+            try { DoJump(); }
+            catch (Exception ex) { SetStatus("跳页出错：" + ex.Message); }
+        }
+
+        /// <summary>
+        /// 没有桥时尝试接上 COM（1.2 秒一拍）；接不上再退给希沃或空态。
+        /// 返回 true 表示手里已经有桥了，调用方继续往下走；false 表示这一拍已经收尾。
+        /// </summary>
+        bool EnsureBridge(bool comBlocked)
+        {
+            // 希沃白板没有 COM 入口，只能走它自带的 MCP HTTP 服务。先在这里试一次：
+            // 没装/没开时 GetState 会很快返回 false（探测结果有 30 秒 TTL）。
+            if (comBlocked)
+            {
+                if (TrySeewo()) return false;
+                Push(showing, lastSlide, slideCount);
+                return false;
+            }
+
+            // 1.2 秒试一次：WPS 的 COM 实例要等窗口起来几秒后才登记进 ROT。
+            if ((DateTime.UtcNow - lastAttachTry).TotalSeconds >= 1.2)
+            {
+                lastAttachTry = DateTime.UtcNow;
+                PptBridge b = null;
+                var swAttach = System.Diagnostics.Stopwatch.StartNew();
+                try { b = PptBridge.Connect(); }
+                catch (Exception ex) { if (Diag) ledger.Log("attach threw: " + ex.GetType().Name + " " + ex.Message); }
+                swAttach.Stop();
+                NoteComCost("Connect", swAttach.ElapsedMilliseconds);
+                if (b != null)
+                {
+                    bridge = b;
+                    blockedNotice = "";
+                    ledger.Log("attached to " + b.Label + " via " + b.ProgId + " [mode=" + b.AttachMode + "]");
+                }
+                else if (Diag)
+                {
+                    ledger.Log("attach: nothing answered, and COM could not start a suite");
+                    ledger.Log("ROT dump:" + Environment.NewLine + PptBridge.DumpRot());
+                }
+            }
+
+            if (bridge != null) return true;
+
+            // WPS / PowerPoint 都没接上：希沃在放映就交给希沃（台账键是「希沃:课件名」）。
+            if (TrySeewo()) return false;
+            if (showing) EndSession(0);
+            // 2026-12-22 用户报：关掉一份课件、再打开另一份时卡片还挂着上一份的进度。
+            // 接不上 COM、也没在看希沃 —— 上一份的 out 已经没了，先把残留清掉；
+            // 稍后的标题兜底会按眼前窗口重新认课件。
+            ClearDeckState();
+            // 2026-10-17：没有 COM 也先把卡片点亮（窗口标题里的文档名足够翻出"上次讲到第几页"）。
+            ApplyTitleFallback();
+            // issue #1 残留 + 用户第 4 条：接不上又开着演示窗口时，看看是不是权限分裂。
+            blockedNotice = PptBridge.IntegrityNotice();
+            Push(false, 0, 0);
+            return false;
+        }
+
+        /// <summary>
+        /// 空闲时核对 COM 实例（每 5 秒一次）。返回 true 表示桥已丢弃，这一拍直接结束。
+        /// </summary>
+        bool VerifyBridge()
+        {
+            // While idle, re-locate the suite every few seconds. A teacher's PC restarts PowerPoint,
+            // or the teacher closes and reopens it, and the cached COM pointer then points at a dead
+            // server: every call on it fails, the snapshot reads as "nobody is presenting".
+            //
+            // 2026-10-15 的护栏：只有在"找到一个更值得用的实例"时才换。
+            try
+            {
+                var swVerify = System.Diagnostics.Stopwatch.StartNew();
+                int mine = bridge.DeckScore;   // 3=有真课件 2=只有没存过的空白稿 1=什么都没有 0=死的
+                swVerify.Stop();
+                NoteComCost("DeckScore", swVerify.ElapsedMilliseconds);
+                if (mine == 0)
+                {
+                    // WPS 结束放映后自动化服务退出登记，指针变成死壳。丢掉后每 1.2 秒重连。
+                    ledger.Log("bridge is dead (score=0) -- dropped, will reattach");
+                    DropBridge();
+                    ClearDeckState();
+                    ApplyTitleFallback();
+                    Push(false, 0, 0);
+                    return true;
+                }
+                if (mine < 3) ReattachIfBetter(mine);
+            }
+            catch (Exception ex) { if (Diag) ledger.Log("verify failed: " + ex.GetType().Name + " " + ex.Message); }
+            return false;
+        }
+
+        /// <summary>手里这份实例不是最优时，再找一个分数更高的换上；找不到更好的就留着现在的。</summary>
+        void ReattachIfBetter(int mine)
+        {
+            var swFresh = System.Diagnostics.Stopwatch.StartNew();
+            var fresh = PptBridge.Connect();
+            int theirs = fresh == null ? 0 : fresh.DeckScore;
+            swFresh.Stop();
+            NoteComCost("Connect+DeckScore", swFresh.ElapsedMilliseconds);
+            if (fresh != null && theirs > mine)
+            {
+                // 换掉旧 bridge 之前先收掉它，否则空闲重连每成功一次就漏一组 COM 应用对象。
+                var old = bridge;
+                bridge = fresh;
+                try { old?.Dispose(); } catch { }
+                ledger.Log("reattached: " + fresh.Label + " via " + fresh.ProgId + " [mode=" + fresh.AttachMode + "] (score " + mine + "→" + theirs + ")");
+                return;
+            }
+            // fresh 不比现在好：它同样是 RCW，不 Dispose 一样会拖住演示软件进程。
+            if (fresh != null) { try { fresh.Dispose(); } catch { } }
+            if (Diag)
+            {
+                ledger.Log("verified: " + bridge.Label + " score=" + mine
+                    + (fresh == null ? "（没找到别的实例）" : "（找到的 " + fresh.Label + " score=" + theirs + "，不比现在好）"));
+            }
+        }
+
+        /// <summary>
+        /// 取数限速：放映中 350ms、演示软件开着 700ms、什么都没开 2000ms；
+        /// 窗口"刚出现/刚消失"时立刻放行，不等限速。
+        /// </summary>
+        bool ShouldPollSnapshot()
+        {
+            bool onScreen;
+            try { onScreen = PptBridge.SuiteOnScreen(); } catch { onScreen = false; }
+            int snapInterval = showing ? 350 : ((SuiteRunning || onScreen) ? 700 : 2000);
+            bool windowChanged = onScreen != lastOnScreen;
+            lastOnScreen = onScreen;
+            if (!windowChanged && (DateTime.UtcNow - lastSnapAt).TotalMilliseconds < snapInterval) return false;
+            lastSnapAt = DateTime.UtcNow;
+            return true;
+        }
+
+        /// <summary>读一次 COM 快照；读取失败 / 快照报错时丢掉桥并返回 false。</summary>
+        bool TryReadSnapshot(out PptSnapshot snap)
+        {
+            snap = null!;
             var swSnap = System.Diagnostics.Stopwatch.StartNew();
             try { snap = bridge.Snapshot(); }
             catch (Exception ex)
@@ -588,25 +608,27 @@ namespace ClassSlideSync.Plugin.Core
                 NoteComCost("Snapshot(抛异常)", swSnap.ElapsedMilliseconds);
                 ledger.Log("snapshot threw: " + ex.Message + " -- dropping the COM reference");
                 DropBridge();
-                if (TrySeewo()) return;
-                return;
+                TrySeewo();
+                return false;
             }
             swSnap.Stop();
             NoteComCost("Snapshot", swSnap.ElapsedMilliseconds);
 
             // A suite closed mid-lesson leaves us holding a dead pointer. The snapshot reports
-            // that rather than throwing, so treat *any* failed snapshot as a disconnect and
-            // reattach later -- the old code only reacted to one exception type and sat on a dead
-            // pointer for the rest of the lesson when the message happened to differ.
+            // that rather than throwing, so treat *any* failed snapshot as a disconnect.
             if (snap.Diag != null && snap.Diag.StartsWith("snapshot failed:", StringComparison.Ordinal))
             {
                 ledger.Log("snapshot failed (" + snap.Diag + ") -- dropping the COM reference");
                 DropBridge();
-                // COM 死了不代表没在上课：希沃可能正在另一个进程里放映。
-                if (TrySeewo()) return;
-                return;
+                TrySeewo();
+                return false;
             }
+            return true;
+        }
 
+        /// <summary>把一份 COM 快照落成引擎状态：换课件、起/收会话、推卡片。</summary>
+        void HandleSnapshot(PptSnapshot snap)
+        {
             // COM 桥回到"正在放映"时，如果上一段是希沃记的，先把希沃那段收尾，
             // 不然会有两条同时开着（台账里两个键，卡片也会串）。
             if (snap.Showing && usingSeewo)
@@ -634,15 +656,19 @@ namespace ClassSlideSync.Plugin.Core
                 filePath = snap.FilePath;
                 lastFilePath = snap.FilePath;
             }
-            // COM 还没给出可用路径（WPS 的空白稿 FullName 是"演示文稿1"、或者干脆没回话）时，
-            // 用窗口标题里的文档名兜一下，省得卡片一直停在"正在识别课件…"（2026-10-17 用户实测）。
+            else if (!snap.Showing)
+            {
+                // 2026-12-22 用户报：关掉一份课件、再打开另一份时，组件/卡片还挂着上一份的进度。
+                // COM 这一拍既没给路径也没在放映 → 眼前没有打开的课件。
+                // filePath / slideCount 不清掉会一直冒充"眼前这份"，新课件查不到自己的台账。
+                ClearDeckState();
+            }
+            // COM 还没给出可用路径（WPS 的空白稿 FullName 是"演示文稿1"）时用窗口标题兜底。
             if (!PptBridge.LooksLikePath(filePath)) ApplyTitleFallback();
             if (snap.SlideCount > 0) slideCount = snap.SlideCount;
 
             // "演示软件里真的开着课件"和"台账里有历史文件名"是两件事，卡片显示与否只看前者。
-            // 判据是**像路径**、不只是非空：WPS 演示刚启动时自带一份没存过的空白稿，FullName 是
-            // "演示文稿1"，那种"课件"没地方跳页、也不该顶掉"等待打开课件"的提示（用户 2026-10-15）。
-            // 2026-10-17：改用 filePath（上面可能已经被窗口标题兜底填过），WPS 窗口一出现就点亮卡片。
+            // 判据是**像路径**、不只是非空（WPS 的空白稿 FullName 是"演示文稿1"）。
             deckOpen = PptBridge.LooksLikePath(filePath);
 
             // 功能8：如果卡片上刚点过「打开并接着讲」，课件此刻刚被认出来，就在这里兑现跳页。
@@ -664,8 +690,7 @@ namespace ClassSlideSync.Plugin.Core
                     if (!pendingEnd.HasValue) { pendingEnd = DateTime.UtcNow; pendingEndSlide = lastSlide; }
                     else
                     {
-                        // 放映窗口已经没了，但编辑视图还停在刚才那一页 —— 用它兜住"最后一面"：
-                        // 老师连按两下翻页直接退出放映时，400ms 的轮询可能一次都没看到最后一页。
+                        // 放映窗口已经没了，但编辑视图还停在刚才那一页 —— 用它兜住"最后一面"。
                         try
                         {
                             int edit = bridge.EditingSlide();
@@ -696,6 +721,19 @@ namespace ClassSlideSync.Plugin.Core
             var b = bridge;
             bridge = null;
             if (b != null) { try { b.Dispose(); } catch { } }
+        }
+
+        /// <summary>
+        /// 眼前没有打开的课件了（COM 死掉 / 快照空白）：清掉「上一份课件」留下的路径与页数。
+        /// 不清的话它们会一直冒充"正在看的那份"——关掉 A 再打开 B 时，B 查不到自己的台账，
+        /// 卡片/组件读到的还是 A 的页码（2026-12-22 用户实测）。<c>lastFilePath</c> 保留：
+        /// 「刚讲完的那节课」还要靠它显示记录（<see cref="PickRecord"/> 的 recent 兜底）。
+        /// </summary>
+        void ClearDeckState()
+        {
+            filePath = "";
+            slideCount = 0;
+            deckOpen = false;
         }
 
         // ------------------------------------------------------------------ seewo
@@ -1309,6 +1347,7 @@ namespace ClassSlideSync.Plugin.Core
             // 但**正在放映**时不抢：老师已经在新课件上讲起来了，卡片必须跟着眼前这块屏幕，
             // 不能被两分钟前那节课的页码顶掉（那样最先看到的是别人的页）。
             if (!showing
+                && !deckOpen
                 && recentEnded != null
                 && (DateTime.Now - recentEndedAt).TotalSeconds <= RecentSessionSeconds
                 && !SameBucket(histKey, recentEnded.FilePath)

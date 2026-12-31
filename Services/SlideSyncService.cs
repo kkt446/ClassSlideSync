@@ -1819,7 +1819,9 @@ namespace ClassSlideSync.Plugin.Services
                     count,
                     LessonKeyOf(lessonTag),
                     DateTime.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
-                    st.RemainingMinutes);
+                    st.RemainingMinutes,
+                    st.Previous,
+                    st.Finished);
                 progress = p;
 
                 var handler = SlideProgressChanged;
@@ -1970,7 +1972,9 @@ namespace ClassSlideSync.Plugin.Services
             int slideCount,
             string lessonKey,
             string dayKey,
-            int remainingMinutes = 0)
+            int remainingMinutes = 0,
+            int previous = 0,
+            bool finished = false)
         {
             DeckOpen = deckOpen;
             Showing = showing;
@@ -1981,6 +1985,8 @@ namespace ClassSlideSync.Plugin.Services
             LessonKey = lessonKey ?? "";
             DayKey = dayKey ?? "";
             RemainingMinutes = remainingMinutes;
+            Previous = previous;
+            Finished = finished;
         }
 
         /// <summary>true = 演示软件此刻真的打开着某份课件（沿用 <see cref="CardState.DeckOpen"/> 的原义）。</summary>
@@ -2010,11 +2016,18 @@ namespace ClassSlideSync.Plugin.Services
         /// <summary>当天日期 yyyy-MM-dd：课次拿不到时，触发器靠它把去重范围收敛到当天。</summary>
         public string DayKey { get; }
 
+        /// <summary>上次讲到第几页（续讲页），0 = 没有记录 / 不在放映时没有可续的页。</summary>
+        public int Previous { get; }
+
+        /// <summary>true = 上次已经讲到最后一页（续讲就是从头开始）。</summary>
+        public bool Finished { get; }
+
         /// <summary>变化指纹：拼起来一样就说明"还是同一份课件的同一页"，不用再通知订阅方。</summary>
         public string Signature()
         {
             return (DeckOpen ? "1" : "0") + (Showing ? "1" : "0") + "|" + DeckPath + "|"
-                + Current + "|" + SlideCount + "|" + LessonKey + "|" + RemainingMinutes;
+                + Current + "|" + SlideCount + "|" + LessonKey + "|" + RemainingMinutes
+                + "|" + Previous + "|" + (Finished ? "1" : "0");
         }
 
         /// <summary>日志里的一句话小结，例如「数学 · 第 3 节 / 课件.pptx 第 5 页（放映中）」。</summary>
